@@ -2,8 +2,7 @@
     margin-top: 2px;
 }
 
-.vc-show-replies-toggle,
-.vc-show-replies-branch-toggle {
+.vc-show-replies-toggle {
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -17,25 +16,12 @@
     line-height: 14px;
 }
 
-.vc-show-replies-branch-toggle {
-    margin: 0 0 2px;
-}
-
-.vc-show-replies-branch-toggle-inline {
-    position: absolute;
-    left: 0;
-    margin: 0;
-    transform: translateY(-100%);
-}
-
-.vc-show-replies-toggle svg,
-.vc-show-replies-branch-toggle svg {
+.vc-show-replies-toggle svg {
     width: 10px;
     height: 10px;
 }
 
-.vc-show-replies-toggle:hover,
-.vc-show-replies-branch-toggle:hover {
+.vc-show-replies-toggle:hover {
     color: var(--text-link);
     text-decoration: underline;
 }
@@ -46,35 +32,49 @@
     margin-top: 2px;
 }
 
-.vc-show-replies-node {
-    min-width: 0;
-}
-
-.vc-show-replies-node-expanded + .vc-show-replies-node {
-    margin-top: 4px;
-}
-
-.vc-show-replies-message {
+.vc-show-replies-window {
     position: relative;
-    display: grid;
-    grid-template-columns: 16px minmax(0, 1fr);
     min-width: 0;
+    margin-left: 8px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border-subtle);
 }
 
-.vc-show-replies-message [class*="repliedMessage"] {
+.vc-show-replies-window + .vc-show-replies-window {
+    margin-top: 2px;
+}
+
+.vc-show-replies-window [class*="repliedMessage"] {
     display: none;
 }
 
+.vc-show-replies-window [id^="message-username-"] [role="button"],
+.vc-show-replies-window [class*="avatar"] {
+    cursor: pointer;
+}
+
+.vc-show-replies-window [class*="avatar"] {
+    pointer-events: auto;
+}
+
+.vc-show-replies-window [id^="message-username-"] [role="button"]:hover {
+    text-decoration: underline;
+}
+
 .vc-show-replies-jump {
+    position: absolute;
+    z-index: 1;
+    top: 2px;
+    left: -8px;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: center;
     width: 16px;
-    height: 20px;
-    margin-top: 2px;
+    height: 16px;
     border: 0;
-    padding: 3px 0 0;
-    background: transparent;
+    border-radius: 50%;
+    padding: 2px;
+    background: var(--background-base-lower);
     color: var(--text-muted);
     cursor: pointer;
     opacity: 0;
@@ -85,8 +85,8 @@
     color: var(--text-link);
 }
 
-.vc-show-replies-message:hover > .vc-show-replies-jump,
-.vc-show-replies-message:focus-within > .vc-show-replies-jump {
+.vc-show-replies-window:hover > .vc-show-replies-jump,
+.vc-show-replies-window:focus-within > .vc-show-replies-jump {
     opacity: 1;
     pointer-events: auto;
 }
@@ -94,8 +94,4 @@
 .vc-show-replies-jump svg {
     width: 12px;
     height: 12px;
-}
-
-.vc-show-replies-children {
-    margin-left: 16px;
 }

@@ -8,24 +8,47 @@ import "./style.css";
 
 import { definePluginSettings } from "@api/Settings";
 import { getUserSettingLazy } from "@api/UserSettings";
-import { DownArrow, RightArrow } from "@components/Icons";
+import { DownArrow } from "@components/Icons";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { Message } from "@vencord/discord-types";
 import { findComponentByCodeLazy } from "@webpack";
-import { ChannelStore, MessageActions, MessageStore, React, RelationshipStore, useLayoutEffect, useRef, useState, useStateFromStores } from "@webpack/common";
+import {
+    ChannelStore,
+    MessageActions,
+    MessageStore,
+    Popout,
+    React,
+    RelationshipStore,
+    useRef,
+    UserStore,
+    useState,
+    useStateFromStores,
+} from "@webpack/common";
 
-const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
-const MessageDisplayCompact = getUserSettingLazy("textAndImages", "messageDisplayCompact")!;
-let InlineReplyContext: React.Context<boolean>;
+const ChannelMessage = findComponentByCodeLazy(
+    "childrenExecutedCommand:",
+    ".hideAccessories",
+);
+const UserProfile = findComponentByCodeLazy(
+    ".isNonUserBot()?",
+    ",onClickContainer:",
+);
+const MessageDisplayCompact = getUserSettingLazy(
+    "textAndImages",
+    "messageDisplayCompact",
+)!;
 
-function getInlineReplyContext() {
-    return InlineReplyContext ??= React.createContext(false);
+interface ReplyWindowContextValue {
+    depth: number;
+    ancestorIds: readonly string[];
 }
 
-interface ReplyNode {
-    message: Message;
-    replies: ReplyNode[];
+let ReplyWindowContext: React.Context<ReplyWindowContextValue | null>;
+
+function getReplyWindowContext() {
+    return (ReplyWindowContext ??=
+        React.createContext<ReplyWindowContextValue | null>(null));
 }
 
 const settings = definePluginSettings({
@@ -36,18 +59,42 @@ const settings = definePluginSettings({
         default: 0,
         stickToMarkers: true,
         componentProps: {
-            onValueRender: (value: number) => value === 0 ? "∞" : String(value),
-            onMarkerRender: (value: number) => value === 0 ? "∞" : String(value)
-        }
-    }
+            onValueRender: (value: number) =>
+                value === 0 ? "∞" : String(value),
+            onMarkerRender: (value: number) =>
+                value === 0 ? "∞" : String(value),
+        },
+    },
 });
 
-function getReplyTree(message: Message, maxDepth: number) {
-    const messages = MessageStore.getMessages(message.channel_id);
-    const allMessages = messages._array as Message[] | undefined;
+function getCachedMessages(channelId: string): Message[] {
+    const messages = MessageStore.getMessages(channelId);
+    const candidates = [
+        ...(messages._before?._messages ?? []),
+        ...(messages._array ?? []),
+        ...(messages._after?._messages ?? []),
+        ...Object.values(messages._before?._map ?? {}),
+        ...Object.values(messages._map ?? {}),
+        ...Object.values(messages._after?._map ?? {}),
+    ];
+    const uniqueMessages = new Map<string, Message>();
+
+    for (const candidate of candidates) {
+        const canonicalMessage =
+            MessageStore.getMessage(channelId, candidate.id) ?? candidate;
+        uniqueMessages.set(candidate.id, canonicalMessage);
+    }
+
+    return Array.from(uniqueMessages.values()).sort((a, b) => {
+        if (a.id === b.id) return 0;
+        return BigInt(a.id) < BigInt(b.id) ? -1 : 1;
+    });
+}
+
+function getDirectReplies(message: Message, ancestorIds: readonly string[]) {
     const repliesByParent = new Map<string, Message[]>();
 
-    for (const reply of allMessages ?? []) {
+    for (const reply of getCachedMessages(message.channel_id)) {
         const parentId = reply.messageReference?.message_id;
         if (!parentId) continue;
 
@@ -56,150 +103,158 @@ function getReplyTree(message: Message, maxDepth: number) {
         else repliesByParent.set(parentId, [reply]);
     }
 
-    const build = (parentId: string, depth: number, seen = new Set<string>()): ReplyNode[] => {
-        if (maxDepth && depth >= maxDepth) return [];
-
-        return (repliesByParent.get(parentId) ?? []).flatMap(reply => {
+    const collect = (parentId: string, seen: Set<string>): Message[] =>
+        (repliesByParent.get(parentId) ?? []).flatMap(reply => {
             if (seen.has(reply.id)) return [];
             const nextSeen = new Set(seen).add(reply.id);
 
             if (RelationshipStore.isBlockedOrIgnored(reply.author.id))
-                return build(reply.id, depth, nextSeen);
+                return collect(reply.id, nextSeen);
 
-            return [{
-                message: reply,
-                replies: build(reply.id, depth + 1, nextSeen)
-            }];
+            return [reply];
         });
-    };
 
-    return build(message.id, 0);
+    return collect(message.id, new Set(ancestorIds));
 }
 
-function ReplyThreadNode({ node, compact }: { node: ReplyNode; compact: boolean; }) {
-    const [collapsed, setCollapsed] = useState(true);
-    const [branchTop, setBranchTop] = useState<number>();
-    const [branchLeft, setBranchLeft] = useState(16);
-    const messageRef = useRef<HTMLDivElement>(null);
-    const channel = ChannelStore.getChannel(node.message.channel_id);
-    const childCount = node.replies.length;
-    const BranchArrow = collapsed ? RightArrow : DownArrow;
-    const InlineReply = getInlineReplyContext();
-
-    useLayoutEffect(() => {
-        const messageElement = messageRef.current;
-        if (!childCount || !messageElement) return;
-
-        const updateBranchPosition = () => {
-            const content = messageElement.querySelector<HTMLElement>("[class*='messageContent']");
-            if (!content) {
-                setBranchTop(undefined);
-                setBranchLeft(16);
-                return;
-            }
-
-            const lineHeight = parseFloat(getComputedStyle(content).lineHeight);
-            const contentRect = content.getBoundingClientRect();
-            const messageRect = messageElement.getBoundingClientRect();
-            const multiline = contentRect.height > lineHeight * 1.5;
-
-            setBranchLeft(contentRect.left - messageRect.left);
-            setBranchTop(multiline
-                ? contentRect.bottom - messageRect.top
-                : undefined);
-        };
-
-        updateBranchPosition();
-
-        const observer = new ResizeObserver(updateBranchPosition);
-        observer.observe(messageElement);
-        return () => observer.disconnect();
-    }, [childCount, compact, node.message.content]);
-
+function ReplyMessageWindow({
+    message,
+    depth,
+    ancestorIds,
+    compact,
+}: {
+    message: Message;
+    depth: number;
+    ancestorIds: readonly string[];
+    compact: boolean;
+}) {
+    const channel = ChannelStore.getChannel(message.channel_id);
+    const ReplyWindow = getReplyWindowContext();
+    const profileTargetRef = useRef<HTMLElement>(null);
+    const [showProfile, setShowProfile] = useState(false);
+    const context = React.useMemo<ReplyWindowContextValue>(
+        () => ({
+            depth,
+            ancestorIds: [...ancestorIds, message.id],
+        }),
+        [ancestorIds, depth, message.id],
+    );
     if (!channel) return null;
 
     return (
-        <div className={`vc-show-replies-node${!collapsed && childCount ? " vc-show-replies-node-expanded" : ""}`}>
-            <div className="vc-show-replies-message" ref={messageRef}>
-                <button
-                    type="button"
-                    className="vc-show-replies-jump"
-                    aria-label="Jump to reply"
-                    onClick={e => {
-                        e.stopPropagation();
-                        MessageActions.jumpToMessage({
-                            channelId: node.message.channel_id,
-                            messageId: node.message.id,
-                            flash: true
-                        });
-                    }}
-                >
-                    <DownArrow />
-                </button>
-                <InlineReply.Provider value={true}>
-                    <ChannelMessage
-                        id={`show-replies-${node.message.id}`}
-                        message={node.message}
-                        channel={channel}
-                        compact={compact}
-                        subscribeToComponentDispatch={true}
+        <ReplyWindow.Provider value={context}>
+            <Popout
+                position="right"
+                align="center"
+                shouldShow={showProfile}
+                targetElementRef={profileTargetRef}
+                onRequestClose={() => setShowProfile(false)}
+                renderPopout={popoutProps => (
+                    <UserProfile
+                        {...popoutProps}
+                        user={message.author}
+                        currentUser={UserStore.getCurrentUser()}
+                        guildId={channel.getGuildId()}
+                        channelId={channel.id}
                     />
-                </InlineReply.Provider>
-                {!!childCount && branchTop != null && (
-                    <button
-                        type="button"
-                        className="vc-show-replies-branch-toggle vc-show-replies-branch-toggle-inline"
-                        style={{ top: branchTop }}
-                        aria-label={`${collapsed ? "Show" : "Hide"} ${childCount} ${childCount === 1 ? "reply" : "replies"}`}
-                        aria-expanded={!collapsed}
-                        onClick={e => {
-                            e.stopPropagation();
-                            setCollapsed(value => !value);
+                )}
+            >
+                {() => (
+                    <div
+                        className="vc-show-replies-window"
+                        onClickCapture={event => {
+                            const { target } = event;
+                            if (!(target instanceof Element)) return;
+                            if (
+                                target.closest(".vc-show-replies-window") !==
+                                event.currentTarget
+                            )
+                                return;
+
+                            const usernameTarget = target.closest<HTMLElement>(
+                                `[id="message-username-${message.id}"] [role="button"]`,
+                            );
+                            const avatarTarget = Array.from(
+                                event.currentTarget.querySelectorAll<HTMLElement>(
+                                    "[class*='avatar']",
+                                ),
+                            ).find(candidate => {
+                                if (
+                                    candidate.closest(".vc-show-replies-window") !==
+                                        event.currentTarget ||
+                                    candidate.closest("[class*='repliedMessage']")
+                                )
+                                    return false;
+
+                                const bounds = candidate.getBoundingClientRect();
+                                return (
+                                    event.clientX >= bounds.left &&
+                                    event.clientX <= bounds.right &&
+                                    event.clientY >= bounds.top &&
+                                    event.clientY <= bounds.bottom
+                                );
+                            });
+                            const authorTarget = usernameTarget ?? avatarTarget;
+                            if (
+                                !authorTarget ||
+                                authorTarget.closest("[class*='repliedMessage']")
+                            )
+                                return;
+
+                            event.preventDefault();
+                            event.stopPropagation();
+                            profileTargetRef.current = authorTarget;
+                            setShowProfile(value => !value);
                         }}
                     >
-                        <BranchArrow />
-                        <span>{childCount}</span>
-                    </button>
-                )}
-            </div>
-            {!!childCount && branchTop == null && (
-                <button
-                    type="button"
-                    className="vc-show-replies-branch-toggle"
-                    style={{ marginLeft: branchLeft }}
-                    aria-label={`${collapsed ? "Show" : "Hide"} ${childCount} ${childCount === 1 ? "reply" : "replies"}`}
-                    aria-expanded={!collapsed}
-                    onClick={e => {
-                        e.stopPropagation();
-                        setCollapsed(value => !value);
-                    }}
-                >
-                    <BranchArrow />
-                    <span>{childCount}</span>
-                </button>
-            )}
-            {!collapsed && !!childCount && (
-                <div className="vc-show-replies-children">
-                    {node.replies.map(reply => (
-                        <ReplyThreadNode
-                            key={reply.message.id}
-                            node={reply}
+                        <button
+                            type="button"
+                            className="vc-show-replies-jump"
+                            aria-label="Jump to message"
+                            onClick={event => {
+                                event.stopPropagation();
+                                MessageActions.jumpToMessage({
+                                    channelId: message.channel_id,
+                                    messageId: message.id,
+                                    flash: true,
+                                });
+                            }}
+                        >
+                            <DownArrow />
+                        </button>
+                        <ChannelMessage
+                            id={`show-replies-${message.channel_id}-${message.id}`}
+                            message={message}
+                            channel={channel}
                             compact={compact}
+                            subscribeToComponentDispatch={false}
                         />
-                    ))}
-                </div>
-            )}
-        </div>
+                    </div>
+                )}
+            </Popout>
+        </ReplyWindow.Provider>
     );
 }
 
-function ShowRepliesAccessory({ message }: { message: Message; }) {
+function ShowRepliesAccessory({ message }: { message: Message }) {
     const [open, setOpen] = useState(false);
     const compact = MessageDisplayCompact.useSetting();
     const { maxDepth } = settings.use(["maxDepth"]);
-    const replies = useStateFromStores([MessageStore, RelationshipStore], () => getReplyTree(message, maxDepth));
+    const replyWindow = React.useContext(getReplyWindowContext());
+    const depth = replyWindow?.depth ?? 0;
+    const ancestorIds = React.useMemo(
+        () => replyWindow?.ancestorIds ?? [message.id],
+        [message.id, replyWindow],
+    );
+    const replies = useStateFromStores(
+        [MessageStore, RelationshipStore],
+        () =>
+            maxDepth && depth >= maxDepth
+                ? []
+                : getDirectReplies(message, ancestorIds),
+        [message, maxDepth, depth, ancestorIds],
+    );
     const replyCount = replies.length;
-    const ToggleArrow = open ? DownArrow : RightArrow;
 
     if (!replyCount) return null;
 
@@ -215,15 +270,18 @@ function ShowRepliesAccessory({ message }: { message: Message; }) {
                 aria-label={`${open ? "Hide" : "View"} ${replyCount} ${replyCount === 1 ? "reply" : "replies"}`}
                 aria-expanded={open}
             >
-                <ToggleArrow />
-                <span>{replyCount} {replyCount === 1 ? "reply" : "replies"}</span>
+                <span>
+                    {replyCount} {replyCount === 1 ? "reply" : "replies"}
+                </span>
             </button>
             {open && (
                 <div className="vc-show-replies-thread">
                     {replies.map(reply => (
-                        <ReplyThreadNode
-                            key={reply.message.id}
-                            node={reply}
+                        <ReplyMessageWindow
+                            key={reply.id}
+                            message={reply}
+                            depth={depth + 1}
+                            ancestorIds={ancestorIds}
                             compact={compact}
                         />
                     ))}
@@ -231,12 +289,6 @@ function ShowRepliesAccessory({ message }: { message: Message; }) {
             )}
         </div>
     );
-}
-
-function ShowRepliesAccessoryGuard({ message }: { message: Message; }) {
-    return React.useContext(getInlineReplyContext())
-        ? null
-        : <ShowRepliesAccessory message={message} />;
 }
 
 export default definePlugin({
@@ -249,6 +301,6 @@ export default definePlugin({
     renderMessageAccessory({ message }) {
         if (message.type !== 0 && message.type !== 19) return null;
 
-        return <ShowRepliesAccessoryGuard message={message} />;
-    }
+        return <ShowRepliesAccessory message={message} />;
+    },
 });
