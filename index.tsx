@@ -12,6 +12,7 @@ import { DownArrow } from "@components/Icons";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { Message } from "@vencord/discord-types";
+import { MessageType } from "@vencord/discord-types/enums";
 import { findComponentByCodeLazy } from "@webpack";
 import {
     ChannelStore,
@@ -95,6 +96,8 @@ function getDirectReplies(message: Message, ancestorIds: readonly string[]) {
     const repliesByParent = new Map<string, Message[]>();
 
     for (const reply of getCachedMessages(message.channel_id)) {
+        // Pin notices and forwards also reference a message.
+        if (reply.type !== MessageType.REPLY) continue;
         const parentId = reply.messageReference?.message_id;
         if (!parentId) continue;
 
